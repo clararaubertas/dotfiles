@@ -1,5 +1,11 @@
 (message "hi")
 
+;; This file is shared with the servers (homesick). Things that only make sense on
+;; this laptop (mail, texting, music, weather) check `my/laptop-p' and are skipped
+;; elsewhere; paths are relative to the Emacs folder so any home directory works.
+(defconst my/laptop-p (string= (system-name) "shale")
+  "Non-nil on the laptop; nil on servers like pepper.")
+
 (require 'package)
 (add-to-list 'package-archives '("gnu"   . "https://elpa.gnu.org/packages/"))
 (add-to-list 'package-archives '("melpa" . "https://melpa.org/packages/"))
@@ -51,13 +57,15 @@
 ;; Saved session (~/.cache/ement.el) so the daemon reconnects without a password;
 ;; comms.sh opens the sms frame at login.
 (use-package ement
+  :if my/laptop-p
   :commands (ement-connect ement-list-rooms ement-room-list)
   :custom (ement-save-sessions t))
 
 ;; M-x sms — plain list of text conversations on top of Ement (~/.emacs.d/sms/sms.el).
 (use-package sms
+  :if my/laptop-p
   :ensure nil
-  :load-path "/home/clara/.emacs.d/sms"
+  :load-path "sms"   ; relative to ~/.emacs.d
   :commands sms)
 
 ;; Gmail via lieer + notmuch (~/mail/personal, ~/mail/work; `gmi sync` in each).
@@ -65,11 +73,12 @@
 ;; by its key. The tab searches copy Gmail's inbox tabs: lieer turns the category
 ;; labels into the tags promotions/social/updates/forums; Primary is the rest.
 (use-package notmuch
+  :if my/laptop-p
   :ensure nil  ; from the emacs-notmuch package (rpm-ostree)
   :commands notmuch
   :bind ("C-c m" . notmuch)   ; mail home screen from anywhere
   ;; Three-line rows (date + subject, senders, preview): ~/.emacs.d/mail/mail-look.el
-  :config (require 'mail-look "/home/clara/.emacs.d/mail/mail-look.el")
+  :config (require 'mail-look (locate-user-emacs-file "mail/mail-look.el"))
   :custom
   ;; Sending (C-c C-c): `gmi send` hands the message to Gmail's API, so lieer acts
   ;; as sendmail. Gmail files it under Sent itself, so no local copy
@@ -100,6 +109,7 @@
 ;; TIDAL via Mopidy (systemd --user mopidy.service, MPD protocol on localhost:6600).
 ;; C-x Z is mpdel's prefix: C-x Z b browse, C-x Z l playlist, C-x Z SPC play/pause.
 (use-package mpdel
+  :if my/laptop-p
   :init (setq mpdel-prefix-key (kbd "C-x Z"))
   :config (mpdel-mode))
 
@@ -244,7 +254,7 @@
 
 (use-package sky-color-clock
   :ensure nil
-  :load-path "/home/clara/.emacs.d/sky-color-clock"
+  :load-path "sky-color-clock"
   :config
   (sky-color-clock-initialize 41)
   (setq sky-color-clock-format "%k:%M")
@@ -413,8 +423,10 @@
 
 (let* ((variable-tuple
         ;; a daemon (emacs --daemon, started by swaygrid.sh) has no window system during
-        ;; init, so x-list-fonts would error; assume the font is there
-        (cond ((or (daemonp) (x-list-fonts "Iosevkatermslab")) '(:font "Iosevkatermslab NF"))
+        ;; init, so x-list-fonts would error; assume the font is there. In a terminal
+        ;; (emacs -nw, e.g. over ssh) there is no window system at all: skip the check.
+        (cond ((or (daemonp) (and (display-graphic-p) (x-list-fonts "Iosevkatermslab")))
+               '(:font "Iosevkatermslab NF"))
 	      (nil (warn "Cannot find da font..."))))
        ;; under the daemon (no frame yet) this returns "unspecified-fg";
        ;; fall back to the theme's fg-main override
@@ -566,8 +578,9 @@ This one changes the cursor color on each blink.  Define colors in `blink-cursor
 
 (use-package request)
 (use-package ewth
+  :if my/laptop-p
   :ensure nil
-  :load-path "/home/clara/.emacs.d/ewth.el"
+  :load-path "ewth.el"
   :config
   (setq ewth-url "http://wttr.in/Chicago?u&format=1")
   (ewth-mode)
