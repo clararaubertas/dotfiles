@@ -60,6 +60,49 @@
   :load-path "/home/clara/.emacs.d/sms"
   :commands sms)
 
+;; Gmail via lieer + notmuch (~/mail/personal, ~/mail/work; `gmi sync` in each).
+;; M-x notmuch; on the hello screen (or anywhere in notmuch) `j` jumps to a search
+;; by its key. The tab searches copy Gmail's inbox tabs: lieer turns the category
+;; labels into the tags promotions/social/updates/forums; Primary is the rest.
+(use-package notmuch
+  :ensure nil  ; from the emacs-notmuch package (rpm-ostree)
+  :commands notmuch
+  :bind ("C-c m" . notmuch)   ; mail home screen from anywhere
+  ;; Three-line rows (date + subject, senders, preview): ~/.emacs.d/mail/mail-look.el
+  :config (require 'mail-look "/home/clara/.emacs.d/mail/mail-look.el")
+  :custom
+  ;; Sending (C-c C-c): `gmi send` hands the message to Gmail's API, so lieer acts
+  ;; as sendmail. Gmail files it under Sent itself, so no local copy
+  ;; (notmuch-fcc-dirs nil); the next `gmi sync` brings it down like other mail.
+  (user-full-name "Clara Raubertas")
+  (user-mail-address "clara.raubertas@gmail.com")
+  (message-send-mail-function #'message-send-mail-with-sendmail)
+  (sendmail-program "/home/clara/.local/bin/gmi")
+  (message-sendmail-extra-arguments '("send" "-q" "-t" "-C" "/var/home/clara/mail/personal")) ; -q: Emacs treats any output as failure
+  (message-sendmail-f-is-evil t)   ; don't add "-f address"; gmi takes it from From:
+  (notmuch-fcc-dirs nil)
+  (message-kill-buffer-on-exit t)
+  ;; The inbox searches are wrapped in thread:{...} so they match every message in
+  ;; those threads, including your own replies (which Gmail labels Sent, not Inbox).
+  ;; Then each row's date, order and preview come from the thread's newest message,
+  ;; as in Gmail's web view.
+  (notmuch-saved-searches
+   '((:name "Primary" :key "i"
+      :query "path:personal/** and thread:\"{path:personal/** and tag:inbox and not tag:promotions and not tag:social and not tag:updates and not tag:forums}\"")
+     (:name "Promotions" :key "P" :query "path:personal/** and thread:\"{path:personal/** and tag:inbox and tag:promotions}\"")
+     (:name "Social" :key "S" :query "path:personal/** and thread:\"{path:personal/** and tag:inbox and tag:social}\"")
+     (:name "Updates" :key "U" :query "path:personal/** and thread:\"{path:personal/** and tag:inbox and tag:updates}\"")
+     (:name "Forums" :key "F" :query "path:personal/** and thread:\"{path:personal/** and tag:inbox and tag:forums}\"")
+     (:name "Unread" :key "n" :query "path:personal/** and thread:\"{path:personal/** and tag:inbox and tag:unread}\"")
+     (:name "Sent" :key "t" :query "path:personal/** and tag:sent")
+     (:name "All mail" :key "a" :query "path:personal/**"))))
+
+;; TIDAL via Mopidy (systemd --user mopidy.service, MPD protocol on localhost:6600).
+;; C-x Z is mpdel's prefix: C-x Z b browse, C-x Z l playlist, C-x Z SPC play/pause.
+(use-package mpdel
+  :init (setq mpdel-prefix-key (kbd "C-x Z"))
+  :config (mpdel-mode))
+
 (use-package which-key
   :init (which-key-mode))
 
@@ -68,7 +111,14 @@
   (setq auto-package-update-prompt-before-update t)
   (setq auto-package-update-delete-old-versions t)
   :init
-  (auto-package-update-maybe)
+  ;; Under the daemon there's no frame at startup for the y/n prompt (and
+  ;; the network may not be up yet), so check when the first frame opens.
+  (defun my/auto-package-update-once ()
+    (remove-hook 'server-after-make-frame-hook #'my/auto-package-update-once)
+    (auto-package-update-maybe))
+  (if (daemonp)
+      (add-hook 'server-after-make-frame-hook #'my/auto-package-update-once)
+    (auto-package-update-maybe))
   (add-hook 'auto-package-update-before-hook
             (lambda () (message "I will update packages now"))))
 
@@ -186,6 +236,9 @@
   (setq dashboard-icon-type 'all-the-icons)
 
   (setq dashboard-startup-banner (random 4))
+  ;; emacsclient -c frames (daemon) don't run the startup hook; show it there too
+  (setq initial-buffer-choice
+        (lambda () (get-buffer-create dashboard-buffer-name)))
   )
 
 
@@ -311,8 +364,6 @@
 	  (rainbow-3 violet)
 	  (rainbow-4 orange)
 	  (flycheck-error-list-info solar-green)
-
-	  (set-face-foreground 'flycheck-error-list-info solar-green)
 	  (rainbow-5 solar-yellow)
 	  (rainbow-6 blue)
 	  
@@ -365,7 +416,12 @@
         ;; init, so x-list-fonts would error; assume the font is there
         (cond ((or (daemonp) (x-list-fonts "Iosevkatermslab")) '(:font "Iosevkatermslab NF"))
 	      (nil (warn "Cannot find da font..."))))
-       (base-font-color     (face-foreground 'default nil 'default))
+       ;; under the daemon (no frame yet) this returns "unspecified-fg";
+       ;; fall back to the theme's fg-main override
+       (base-font-color     (let ((fg (face-foreground 'default nil 'default)))
+                              (if (and fg (not (string-prefix-p "unspecified" fg)))
+                                  fg
+                                "#EEE8D5")))
        (headline           `(:inherit default :weight bold :foreground ,base-font-color)))
 
   (custom-theme-set-faces
@@ -377,9 +433,8 @@
    `(org-level-4 ((t (,@headline ,@variable-tuple :height 1.0 :weight normal :slant italic :foreground "#2aa198"))))
    `(org-level-3 ((t (,@headline ,@variable-tuple :height 1.0 :weight normal :foreground "#268bd2"))))
    `(org-level-2 ((t (,@headline ,@variable-tuple :height 1.0 :foreground "#6c71c4"))))
-   `(org-level-1 ((t (,@headline ,@variable-tuple :height 1.1  :underline t :foreground "#d33682")))
-		 `(org-document-title ((t (,@headline ,@variable-tuple :height 1.2 :underline nil :foreground "#eeeeee"))
-   )))))
+   `(org-level-1 ((t (,@headline ,@variable-tuple :height 1.1  :underline t :foreground "#d33682"))))
+   `(org-document-title ((t (,@headline ,@variable-tuple :height 1.2 :underline nil :foreground "#eeeeee"))))))
 
 
 (use-package nyan-mode
@@ -483,8 +538,12 @@
 (global-font-lock-mode t)
 (global-prettify-symbols-mode)
 
+;; Font goes here, not just set-face-attribute: under the daemon there is
+;; no frame during init, so frames otherwise fall back to fontconfig's
+;; default monospace (VictorMono).
 (setq default-frame-alist
-      '((background-color . "#002b36")))
+      '((background-color . "#002b36")
+        (font . "IosevkaTermSlab NF 11")))
 
 ;;; B.L.I.N.K
 (defvar blink-cursor-colors (list "#b58900" "#859900" "#268bd2")
@@ -608,6 +667,9 @@ With argument ARG, do this that many times."
 (setq inhibit-startup-echo-area-message "clara")
 (setq initial-scratch-message nil)
 (message "You're doing a great job!")
+;; under the daemon the message above has no frame to appear in; repeat it per new frame
+(add-hook 'server-after-make-frame-hook
+          (lambda () (message "You're doing a great job!")))
 
 
 (message "world")
@@ -627,7 +689,7 @@ With argument ARG, do this that many times."
 	      expand-region fancy-battery flycheck
 	      idle-highlight-in-visible-buffers-mode indent-bars magit
 	      magit-delta marginalia markdown-mode mode-line-nerd-icon
-	      modus-themes moody nerd-icons-completion
+	      modus-themes moody mpdel nerd-icons-completion
 	      nerd-icons-mode-line nyan-mode orderless org-modern
 	      php-mode projectile rainbow-delimiters rainbow-mode
 	      request robe rspec-mode rubocop ruby-electric rufo rvm

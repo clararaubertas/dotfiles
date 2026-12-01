@@ -93,7 +93,14 @@ if ! shopt -oq posix; then
 fi
 export RSENSE_HOME=/opt/rsense-0.3/
 
-PATH=$PATH:$HOME/.rvm/bin # Add RVM to PATH for scripting
+# RVM: the per-user install (~/.rvm, this laptop) or the system one (/usr/share/rvm,
+# the servers). Whichever exists; RVM is loaded at the end of this file.
+if [ -s "$HOME/.rvm/scripts/rvm" ]; then
+  rvm_home="$HOME/.rvm"
+elif [ -s /usr/share/rvm/scripts/rvm ]; then
+  rvm_home=/usr/share/rvm
+fi
+[ -n "$rvm_home" ] && PATH=$PATH:$rvm_home/bin # Add RVM to PATH for scripting
 
 
 alias such=git
@@ -231,7 +238,7 @@ PS1="\n" # newline
 PS1+="$userStyle\u" # username
 PS1+="$bold$black@"
 PS1+="$hostStyle\h" # host
-PS1+="$blue !\$(~/.rvm/bin/rvm-prompt)"
+PS1+="$blue !\$(command -v rvm-prompt >/dev/null && rvm-prompt)"
 PS1+="$black: "
 PS1+="\[$green\]\w" # working directory
 PS1+="\$(prompt_git \"$black on $cyan\")" # git repository details
@@ -251,14 +258,14 @@ export PATH="/usr/local/heroku/bin:$PATH"
 export PATH=${PATH}:$HOME/sdk/android-sdk-linux/platform-tools:$HOME/sdk/android-sdk-linux/tools:$HOME/sdk/android-sdk-linux/build-tools/22.0.1/
 
 export PATH="$HOME/.yarn/bin:$HOME/.config/yarn/global/node_modules/.bin:$PATH"
-source /home/clara/.rvm/scripts/rvm
+[ -n "$rvm_home" ] && source "$rvm_home/scripts/rvm"
 
 
 
 [[ -f ~/.bash-preexec.sh ]] && source ~/.bash-preexec.sh
 eval "$(atuin init bash)"
 
-. "$HOME/.cargo/env"
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"  # Rust, where installed
 
 PATH="/home/clara/perl5/bin${PATH:+:${PATH}}"; export PATH;
 PERL5LIB="/home/clara/perl5/lib/perl5${PERL5LIB:+:${PERL5LIB}}"; export PERL5LIB;

@@ -872,7 +872,10 @@ Archives it on your phone too, via the patched bridge's archive command."
       (goto-char (min pos (point-max))))))
 
 (defun sms--mark-read ()
-  (when-let ((ev (sms--latest sms--room)))
+  ;; Mark read up to the newest event of any kind (the timeline is newest
+  ;; first), not just the newest one shown: edits, deleted texts and bridge
+  ;; notices after it still count as unread on the server otherwise.
+  (when-let ((ev (car (ement-room-timeline sms--room))))
     (unless (equal (ement-event-id ev) sms--last-read-id)
       (setq sms--last-read-id (ement-event-id ev))
       (ignore-errors
@@ -902,6 +905,97 @@ Archives it on your phone too, via the patched bridge's archive command."
   (quit-window)
   (sms))
 
+;;;; Desktop notifications
+
+;; A popup (through dunst) for each new text: who it's from, never what it
+;; says.  The app name is "sms", so dunst can match it; the rule in
+;; ~/.config/dunst/dunstrc plays message-new-instant.oga for these.
+;; Clicking the popup opens the conversation in the "sms" frame.
+
+(require 'notifications)
+
+(defcustom sms-notify t
+  "Non-nil to show a desktop notification for each new text."
+  :type 'boolean)
+
+(defcustom sms-notify-icon "~/.icons/ubo-icons-0.1alpha/64x64/devices/stock_cell-phone.png"
+  "Image shown on SMS notifications (instead of the Emacs logo), or nil for none."
+  :type '(choice (const :tag "None" nil) file))
+
+(defvar sms--notify-since (* 1000 (float-time))
+  "Only texts sent after this (ms since the epoch) get a notification,
+so backfills and reconnects don't set off a flood of old ones.")
+
+(defvar sms--notified (make-hash-table :test #'equal)
+  "Event IDs already notified about.")
+
+(defvar sms--notification-ids (make-hash-table :test #'equal)
+  "Room ID -> notification ID, so further texts in the same conversation
+replace its popup instead of stacking up.")
+
+(defun sms--room-on-screen-p (room)
+  "Non-nil if ROOM's conversation is showing in the frame you're using."
+  (let ((id (ement-room-id room)))
+    (seq-some (lambda (buf)
+                (with-current-buffer buf
+                  (and (derived-mode-p 'sms-conversation-mode)
+                       sms--room
+                       (equal (ement-room-id sms--room) id)
+                       (seq-some (lambda (w) (eq (frame-focus-state (window-frame w)) t))
+                                 (get-buffer-window-list buf nil t)))))
+              (buffer-list))))
+
+(defun sms--open-from-notification (room-id)
+  "Show ROOM-ID's conversation in the \"sms\" frame and focus that window."
+  (when-let ((room (sms--find-room room-id)))
+    (let ((frame (seq-find (lambda (f) (equal (frame-parameter f 'name) "sms"))
+                           (frame-list))))
+      (if frame
+          (with-selected-frame frame (sms--show-conversation room))
+        (sms--show-conversation room))
+      ;; Sway ignores focus requests from Emacs itself, so ask sway.
+      (call-process "swaymsg" nil 0 nil "[title=\"^sms( \\(.*\\))?$\"] focus"))))
+
+(defun sms--notify (room ev session)
+  (let* ((id (ement-room-id room))
+         (who (sms--sender-name room ev session))
+         (group (> (length (sms--other-members room session)) 1)))
+    (puthash id
+             (notifications-notify
+              :app-name "sms"
+              ;; Leaving :app-icon out gives the Emacs logo; nil means none.
+              :app-icon sms-notify-icon
+              :title (format "Text from %s" who)
+              :body (if group (format "in %s" (sms--room-name room)) "")
+              :replaces-id (gethash id sms--notification-ids)
+              :actions '("default" "Open")
+              :on-action (lambda (_nid _key) (sms--open-from-notification id))
+              :on-close (lambda (_nid _reason) (remhash id sms--notification-ids)))
+             sms--notification-ids)))
+
+(defun sms--notify-new (session)
+  "Pop up a notification for texts that arrived since the last sync."
+  (when sms-notify
+    (dolist (room (ement-session-rooms session))
+      (when (and (eq (ement-room-status room) 'join)
+                 (not (member (sms--room-name room) sms-hidden-room-names)))
+        (let (newest)
+          (dolist (ev (ement-room-timeline room))
+            (when (and (equal (ement-event-type ev) "m.room.message")
+                       (alist-get 'body (ement-event-content ev))
+                       (not (sms--edit-target ev))
+                       (> (ement-event-origin-server-ts ev) sms--notify-since)
+                       (not (gethash (ement-event-id ev) sms--notified)))
+              (puthash (ement-event-id ev) t sms--notified)
+              (unless (sms--mine-p ev session)
+                (when (or (null newest)
+                          (> (ement-event-origin-server-ts ev)
+                             (ement-event-origin-server-ts newest)))
+                  (setq newest ev)))))
+          ;; One popup per conversation per sync, for its newest text.
+          (when (and newest (not (sms--room-on-screen-p room)))
+            (sms--notify room newest session)))))))
+
 ;;;; Live updates
 
 (defun sms--on-sync (session)
@@ -910,6 +1004,8 @@ break Ement's sync loop; hidden buffers are redrawn when shown."
   (with-demoted-errors "SMS refresh error: %S"
     (sms--accept-one-invite session)
     (when sms--pending (sms--check-pending session))
+    (with-demoted-errors "SMS notification error: %S"
+      (sms--notify-new session))
     (sms--update-frame-titles)
     (dolist (buf (buffer-list))
       (when (get-buffer-window buf t)
