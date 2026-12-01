@@ -93,12 +93,13 @@ if ! shopt -oq posix; then
 fi
 export RSENSE_HOME=/opt/rsense-0.3/
 
-# RVM: the per-user install (~/.rvm, this laptop) or the system one (/usr/share/rvm,
-# the servers). Whichever exists; RVM is loaded at the end of this file.
-if [ -s "$HOME/.rvm/scripts/rvm" ]; then
-  rvm_home="$HOME/.rvm"
-elif [ -s /usr/share/rvm/scripts/rvm ]; then
+# RVM: the system install (/usr/share/rvm, the servers) if there is one, else the
+# per-user one (~/.rvm, this laptop). System first, because a server may still
+# have an old per-user install lying around. RVM is loaded at the end of this file.
+if [ -s /usr/share/rvm/scripts/rvm ]; then
   rvm_home=/usr/share/rvm
+elif [ -s "$HOME/.rvm/scripts/rvm" ]; then
+  rvm_home="$HOME/.rvm"
 fi
 [ -n "$rvm_home" ] && PATH=$PATH:$rvm_home/bin # Add RVM to PATH for scripting
 
