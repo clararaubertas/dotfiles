@@ -25,6 +25,7 @@
 ;;; Code:
 
 (require 'ement)
+(require 'json)
 (require 'ement-room)
 (require 'seq)
 (require 'cl-lib)
@@ -1007,6 +1008,7 @@ break Ement's sync loop; hidden buffers are redrawn when shown."
     (with-demoted-errors "SMS notification error: %S"
       (sms--notify-new session))
     (sms--update-frame-titles)
+    (sms--update-unread-file session)
     (dolist (buf (buffer-list))
       (when (get-buffer-window buf t)
         (with-current-buffer buf
@@ -1050,6 +1052,48 @@ break Ement's sync loop; hidden buffers are redrawn when shown."
 
 (add-hook 'window-buffer-change-functions #'sms--update-frame-titles)
 (add-hook 'window-selection-change-functions #'sms--update-frame-titles)
+
+;;;; Waybar unread file
+
+;; After each sync, if the unread conversations changed, write them to
+;; `sms-unread-file' as {"unread": 2, "names": ["Mom", "Jesse"]} and run
+;; `sms-unread-command' (signals the waybar module to re-read it; script
+;; ~/.local/bin/waybar-unread).  The file is removed when Emacs exits, since
+;; nothing is syncing then.
+
+(defvar sms-unread-file (expand-file-name "~/.cache/sms/unread.json"))
+(defvar sms-unread-command "pkill -RTMIN+8 -x waybar")
+(defvar sms--last-unread-json nil)
+
+(defun sms--unread-signal ()
+  (when sms-unread-command
+    (call-process-shell-command sms-unread-command nil 0)))
+
+(defun sms--update-unread-file (session)
+  (with-demoted-errors "SMS unread file error: %S"
+    (let* ((sms--show-archived nil)
+           (names (delq nil (mapcar (lambda (pair)
+                                      (when (ignore-errors
+                                              (ement--room-unread-p (car pair) session))
+                                        (sms--room-name (car pair))))
+                                    (sms--conversations session))))
+           (json (json-encode `((unread . ,(length names))
+                                (names . ,(vconcat names))))))
+      (unless (equal json sms--last-unread-json)
+        (make-directory (file-name-directory sms-unread-file) t)
+        ;; Write a temp file and rename it, so waybar never reads half a file.
+        (let ((tmp (concat sms-unread-file ".tmp")))
+          (with-temp-file tmp (insert json))
+          (rename-file tmp sms-unread-file t))
+        (setq sms--last-unread-json json)
+        (sms--unread-signal)))))
+
+(defun sms--remove-unread-file ()
+  (when (file-exists-p sms-unread-file)
+    (delete-file sms-unread-file)
+    (sms--unread-signal)))
+
+(add-hook 'kill-emacs-hook #'sms--remove-unread-file)
 
 ;;;; Keep Ement syncing
 

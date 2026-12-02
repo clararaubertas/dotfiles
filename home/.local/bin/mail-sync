@@ -53,5 +53,7 @@ fi
 # Update unread counts in Emacs window titles (mail-look.el), if Emacs is running.
 emacsclient -e '(when (fboundp (quote mail-look--retitle-all)) (mail-look--retitle-all))' \
   >/dev/null 2>&1
+# ...and the waybar email counter (waybar-unread mail; "signal": 9 in its config).
+pkill -RTMIN+9 -x waybar
 
 exit $status

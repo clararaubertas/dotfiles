@@ -76,9 +76,14 @@
   :if my/laptop-p
   :ensure nil  ; from the emacs-notmuch package (rpm-ostree)
   :commands notmuch
-  :bind ("C-c m" . notmuch)   ; mail home screen from anywhere
+  :bind (("C-c m" . notmuch)                ; mail home screen from anywhere
+         ("C-x m" . notmuch-mua-new-mail))  ; new message from anywhere
+  :config
   ;; Three-line rows (date + subject, senders, preview): ~/.emacs.d/mail/mail-look.el
-  :config (require 'mail-look (locate-user-emacs-file "mail/mail-look.el"))
+  (require 'mail-look (locate-user-emacs-file "mail/mail-look.el"))
+  ;; Other ways Emacs starts a mail (C-x 4 m, mailto: links, bug reports) use notmuch
+  ;; too. Set here, not in :custom: notmuch-user-agent only exists once notmuch loads.
+  (setq mail-user-agent 'notmuch-user-agent)
   :custom
   ;; Sending (C-c C-c): `gmi send` hands the message to Gmail's API, so lieer acts
   ;; as sendmail. Gmail files it under Sent itself, so no local copy
@@ -91,6 +96,10 @@
   (message-sendmail-f-is-evil t)   ; don't add "-f address"; gmi takes it from From:
   (notmuch-fcc-dirs nil)
   (message-kill-buffer-on-exit t)
+  ;; No hard line breaks in outgoing mail: message-mode turns auto-fill on at this
+  ;; column (default 72), which breaks lines oddly on phones and Gmail web. nil =
+  ;; one line per paragraph, soft-wrapped on screen by global-visual-line-mode.
+  (message-fill-column nil)
   ;; The inbox searches are wrapped in thread:{...} so they match every message in
   ;; those threads, including your own replies (which Gmail labels Sent, not Inbox).
   ;; Then each row's date, order and preview come from the thread's newest message,
