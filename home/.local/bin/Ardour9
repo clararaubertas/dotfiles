@@ -1,0 +1,90 @@
+#!/bin/sh
+# Wrapper for Ardour 9: before launching, pick the saved ALSA engine state
+# based on whether the USB audio interface is plugged in.
+#   USB present -> input "USB Composite Device", output "HDA Intel PCH"
+#   USB absent  -> input "None",                 output "HDA Intel PCH"
+# (A missing input device otherwise crashes Ardour with SIGFPE.)
+# Real launcher: /usr/local/bin/Ardour9 -> /opt/Ardour-9.4.0/bin/ardour9
+
+USB_NAME="USB Composite Device"
+OUT_NAME="HDA Intel PCH"
+CONFIG="$HOME/.config/ardour9/config"
+
+if arecord -l 2>/dev/null | grep -qF "[$USB_NAME]"; then
+    IN_NAME="$USB_NAME"
+else
+    IN_NAME="None"
+fi
+echo "Ardour9 wrapper: input device = $IN_NAME" >&2
+
+if [ -f "$CONFIG" ]; then
+    python3 -I - "$CONFIG" "$IN_NAME" "$OUT_NAME" "$USB_NAME" <<'EOF'
+import re, sys, time
+path, in_name, out_name, usb_name = sys.argv[1:5]
+text = open(path).read()
+m = re.search(r'(<EngineStates>)(.*?)(\s*</EngineStates>)', text, re.S)
+if not m:
+    sys.exit(0)
+body = m.group(2)
+states = re.findall(r'\s*<State .*?</State>', body, re.S)
+
+def attr(s, k):
+    a = re.search(r'\b%s="([^"]*)"' % k, s)
+    return a.group(1) if a else None
+
+def setattr_(s, k, v):
+    return re.sub(r'\b(%s=)"[^"]*"' % k, r'\1"%s"' % v, s, count=1)
+
+def is_target(s):
+    return (attr(s, 'backend') == 'ALSA' and attr(s, 'input-device') == in_name
+            and attr(s, 'output-device') == out_name)
+
+if not any(is_target(s) for s in states):
+    # Clone the USB (or any ALSA/HDA) state with the wanted input device.
+    tmpl = next((s for s in states if attr(s, 'backend') == 'ALSA'
+                 and attr(s, 'input-device') == usb_name), None) \
+        or next((s for s in states if attr(s, 'backend') == 'ALSA'), None)
+    if tmpl is None:
+        sys.exit(0)
+    states.append(setattr_(setattr_(tmpl, 'input-device', in_name),
+                           'output-device', out_name))
+
+new = []
+for s in states:
+    if is_target(s):
+        s = setattr_(setattr_(s, 'active', '1'), 'lru', str(int(time.time())))
+    else:
+        s = setattr_(s, 'active', '0')
+    new.append(s)
+
+text = text[:m.start(2)] + ''.join(new) + text[m.end(2):]
+open(path, 'w').write(text)
+EOF
+fi
+
+# Default folder for new sessions: ~/Dropbox/Music/<current year>
+SESSION_DIR="$HOME/Dropbox/Music/$(date +%Y)"
+mkdir -p "$SESSION_DIR"
+if [ -f "$CONFIG" ]; then
+    python3 -I - "$CONFIG" "$SESSION_DIR" <<'EOF'
+import re, sys
+from xml.sax.saxutils import quoteattr
+path, d = sys.argv[1:3]
+text = open(path).read()
+new, n = re.subn(r'(<Option name="default-session-parent-dir" value=)"[^"]*"',
+                 lambda m: m.group(1) + quoteattr(d), text, count=1)
+if n == 0:  # option absent: add it at the top of the first <Config>
+    new = re.sub(r'(<Config>\n)', lambda m: m.group(1) +
+                 '    <Option name="default-session-parent-dir" value=%s/>\n' % quoteattr(d),
+                 text, count=1)
+if new != text:
+    open(path, 'w').write(new)
+EOF
+fi
+
+# Make all session soundfont links absolute (and repair ones broken by moving a session).
+"$HOME/.local/bin/ardour-fix-soundfont-links" || true
+
+# --no-splash: on sway the splash closing races with the "Recent Sessions"
+# dialog opening, and sway loses the dialog (Ardour runs but no window shows).
+exec /usr/local/bin/Ardour9 --no-splash "$@"

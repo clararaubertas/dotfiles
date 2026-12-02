@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch ~/Dropbox/Recordings for new recordings
+
+[Path]
+PathChanged=%h/Dropbox/Recordings
+Unit=rename-recordings.service
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,36 @@
+#!/bin/sh
+# Download the newest N messages of one account with lieer, retrying after network
+# drops, timeouts, or database clashes with the background sync, until done.
+#
+#   mail-download work 10000
+#   mail-download personal 27000
+#
+# Meant to run as its own systemd job so it survives closing terminals/sessions:
+#   systemd-run --user --unit=mail-download-work ~/.local/bin/mail-download work 10000
+# Progress: journalctl --user -u mail-download-work -f
+# Stop:     systemctl --user stop mail-download-work   (safe; rerun to continue)
+#
+# The background sync (mail-sync) skips a folder while this holds lieer's lock, and
+# skips a brand-new account until its first download has finished.
+
+acct=${1:?account folder name, e.g. work}
+limit=${2:?how many messages, e.g. 10000}
+dir="$HOME/mail/$acct"
+log="$HOME/.cache/mail-sync/$acct-download.log"
+mkdir -p "$(dirname "$log")"
+cd "$dir" || exit 1
+
+try=0
+while [ $try -lt 100 ]; do
+  try=$((try + 1))
+  if "$HOME/.local/bin/gmi" pull -f --limit "$limit" > "$log" 2>&1; then
+    echo "$acct: download finished on try $try: $(find mail -type f | wc -l) files"
+    exit 0
+  fi
+  err=$(tr '\r' '\n' < "$log" | grep -E 'Error|error' | tail -1 | cut -c1-120)
+  echo "$acct: try $try stopped ($err), $(find mail -type f | wc -l) files so far; retrying"
+  sleep 20
+  until getent hosts oauth2.googleapis.com >/dev/null; do sleep 30; done
+done
+echo "$acct: gave up after $try tries"
+exit 1

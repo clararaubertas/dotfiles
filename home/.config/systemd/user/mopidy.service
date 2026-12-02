@@ -1,0 +1,10 @@
+[Unit]
+Description=Mopidy music server (TIDAL)
+After=pipewire.service pipewire-pulse.service
+
+[Service]
+ExecStart=%h/.local/share/mopidy-venv/bin/mopidy
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

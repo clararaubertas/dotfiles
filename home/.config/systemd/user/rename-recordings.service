@@ -1,0 +1,6 @@
+[Unit]
+Description=Rename timestamped recordings in ~/Dropbox/Recordings
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/rename-recordings

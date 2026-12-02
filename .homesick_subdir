@@ -1,0 +1,5 @@
+.local/bin
+.config/systemd/user
+.config/dunst
+.config/kitty
+Software/lil

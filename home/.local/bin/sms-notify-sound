@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run by dunst for sms.el notifications (rule [sms] in ~/.config/dunst/dunstrc).
+exec pw-play /usr/share/sounds/freedesktop/stereo/message-new-instant.oga

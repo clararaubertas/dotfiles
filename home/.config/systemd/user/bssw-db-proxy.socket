@@ -1,0 +1,8 @@
+[Unit]
+Description=Start the bssw.io test MariaDB on first connection to 127.0.0.1:3306
+
+[Socket]
+ListenStream=127.0.0.1:3306
+
+[Install]
+WantedBy=sockets.target

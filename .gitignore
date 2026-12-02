@@ -38,3 +38,6 @@ home/.emacs.d/network-security.data
 # --- Separate git checkouts (have their own repos) ---
 home/.emacs.d/ewth.el/
 home/.emacs.d/ewth.el.git
+
+# --- Python bytecode (scripts under .local/bin, Software/lil, .config/kitty) ---
+__pycache__/

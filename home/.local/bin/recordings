@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Play ~/Dropbox/Recordings: dated recordings newest first, then the rest.
+#   recordings        newest first
+#   recordings -o     oldest first
+# Extra args go to mpv.
+# Keys:  >  or Enter = next   <  = previous   space = pause
+#        ← → = seek 5s        9 0 = volume    q = quit
+cd "$HOME/Dropbox/Recordings" || exit 1
+order=-r
+if [[ ${1:-} == -o ]]; then order=; shift; fi
+
+shopt -s nullglob
+exts='@(m4a|mp3|ogg|opus|wav)'
+shopt -s extglob
+dated=( [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.$exts )
+other=()
+for f in *.$exts; do [[ $f == [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]* ]] || other+=("$f"); done
+mapfile -t dated < <(printf '%s\n' "${dated[@]}" | sort $order)
+
+files=("${dated[@]}" "${other[@]}")
+((${#files[@]})) || { echo "no recordings"; exit 1; }
+
+exec mpv --no-video --no-resume-playback --msg-level=ao=warn \
+    --term-playing-msg='── ${playlist-pos-1} of ${playlist-count} ──' \
+    --term-status-msg='  ${time-pos} / ${duration}${?pause==yes:  (paused)}' \
+    "$@" -- "${files[@]}"

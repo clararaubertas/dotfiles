@@ -1,0 +1,213 @@
+#!/usr/bin/python3
+"""Split notmuch threads where the subject changes, the way Gmail does.
+
+Someone replying to an old email and changing the subject ("Jorb?" in reply to
+"friendly reminder :)") still points back at the old email in the In-Reply-To and
+References headers, so notmuch puts both conversations in one thread. Gmail starts
+a new conversation instead. This drops, from the local copy of each message, any
+reference to a message with a different subject (ignoring Re:/Fwd: and [list]
+tags), then has notmuch re-file it.
+
+Only the local files in ~/mail change; Gmail never sees message contents changes
+(lieer only syncs labels). The original headers are kept in the message as
+X-Original-In-Reply-To / X-Original-References, so this can be undone.
+
+    mail-split-threads            messages changed since the last run (mail-sync runs this)
+    mail-split-threads --all      every message (after a big download)
+    mail-split-threads --dry-run  show what would change, change nothing
+"""
+import os
+import re
+import subprocess
+import sys
+
+import notmuch2
+
+STATE = os.path.expanduser('~/.cache/mail-sync/split-threads-lastmod')
+ID = re.compile(rb'<[^<>\s]+>')
+PREFIX = re.compile(r'^\s*((re|fwd?|aw|sv|antw)(\[\d+\])?\s*:\s*|\[[^\]]*\]\s*)+', re.I)
+
+
+def norm_subject(s):
+    """The subject without Re:/Fwd: and [list] prefixes, for comparing."""
+    s = PREFIX.sub('', s or '')
+    # Letters and digits only, so "Lunch?" and "lunch" count as the same subject.
+    return re.sub(r'[\W_]+', ' ', s).strip().lower()
+
+
+def split_headers(raw):
+    """(header bytes, separator, body bytes) of a raw message."""
+    m = re.search(rb'\r?\n\r?\n', raw)
+    if not m:
+        return raw, b'', b''
+    return raw[:m.start()], raw[m.start():m.end()], raw[m.end():]
+
+
+def header_fields(head):
+    """List of [name, full raw field incl. continuation lines]."""
+    fields = []
+    for line in re.split(rb'(?<=\n)', head):
+        if line[:1] in (b' ', b'\t') and fields:
+            fields[-1][1] += line
+        elif line:
+            fields.append([line.split(b':', 1)[0].strip().lower(), line])
+    return fields
+
+
+def rewrite(path, keep_irt, keep_refs, dry_run):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    head, sep, body = split_headers(raw)
+    nl = b'\r\n' if b'\r\n' in head[:200] else b'\n'
+    fields = header_fields(head)
+    names = {n for n, _ in fields}
+    out = []
+    for name, field in fields:
+        if name in (b'in-reply-to', b'references'):
+            # Keep the original (once), then the filtered version, if any.
+            orig = b'x-original-' + name
+            if orig not in names:
+                out.append(b'X-Original-' + field.split(b':', 1)[0].strip() + b':' +
+                           field.split(b':', 1)[1].rstrip(b'\r\n') + nl)
+            keep = keep_irt if name == b'in-reply-to' else keep_refs
+            if keep:
+                label = b'In-Reply-To' if name == b'in-reply-to' else b'References'
+                out.append(label + b': ' + b' '.join(keep) + nl)
+        else:
+            out.append(field if field.endswith(b'\n') else field + nl)
+    new = b''.join(out).rstrip(b'\r\n') + sep + body
+    if dry_run:
+        return
+    tmp = path + '.split-tmp'
+    with open(tmp, 'wb') as f:
+        f.write(new)
+    st = os.stat(path)
+    os.utime(tmp, (st.st_atime, st.st_mtime))
+    os.replace(tmp, path)
+
+
+def main():
+    dry_run = '--dry-run' in sys.argv
+    everything = '--all' in sys.argv or not os.path.exists(STATE)
+    since = 0 if everything else int(open(STATE).read().strip() or 0)
+
+    changed = []
+    with notmuch2.Database() as db:
+        revision = db.revision().rev
+        subjects = {}
+
+        def subject_of(mid):
+            if mid not in subjects:
+                try:
+                    msg = db.find(mid)
+                    subjects[mid] = norm_subject(msg.header('subject'))
+                except LookupError:
+                    subjects[mid] = None  # not downloaded: leave the reference alone
+            return subjects[mid]
+
+        threads = set()   # threads to re-file
+        query = '*' if since == 0 else f'lastmod:{since}..'
+        for msg in db.messages(query):
+            try:
+                path = str(next(iter(msg.filenames())))
+            except StopIteration:
+                continue
+            with open(path, 'rb') as f:
+                head = split_headers(f.read(65536))[0]
+            fields = dict((n, v) for n, v in header_fields(head)
+                          if n in (b'in-reply-to', b'references',
+                                   b'x-original-in-reply-to', b'x-original-references'))
+            if not fields:
+                continue
+            mine = norm_subject(msg.header('subject'))
+            if not mine:
+                continue
+            # Headers already fixed on an earlier run, thread perhaps not re-filed yet.
+            if b'x-original-references' in fields or b'x-original-in-reply-to' in fields:
+                threads.add(msg.threadid)
+
+            def keep(ids):
+                return [i for i in ids
+                        if subject_of(i.decode('ascii', 'replace')[1:-1]) in (None, mine)]
+
+            irt = ID.findall(fields.get(b'in-reply-to', b'').split(b':', 1)[-1])
+            refs = ID.findall(fields.get(b'references', b'').split(b':', 1)[-1])
+            k_irt, k_refs = keep(irt), keep(refs)
+            if k_irt != irt or k_refs != refs:
+                changed.append((msg.messageid, msg.header('subject'), path, k_irt, k_refs))
+                threads.add(msg.threadid)
+
+        # Only threads that still mix subjects need re-filing.
+        def mixed(tid):
+            return len({norm_subject(m.header('subject'))
+                        for m in db.messages(f'thread:{tid}')} - {''}) > 1
+        threads = {t for t in threads if mixed(t)}
+
+    for mid, subject, path, k_irt, k_refs in changed:
+        print(('would split: ' if dry_run else 'split: ') + (subject or '')[:70])
+        rewrite(path, k_irt, k_refs, dry_run)
+
+    refiled = 0
+    if threads and not dry_run:
+        refiled = refile(threads)
+    if not dry_run:
+        with notmuch2.Database() as db:
+            revision = db.revision().rev
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        with open(STATE, 'w') as f:
+            f.write(str(revision))
+    print(f'{len(changed)} message(s) {"to fix" if dry_run else "fixed"}, '
+          f'{len(threads) if dry_run else refiled} conversation(s) '
+          f'{"to re-file" if dry_run else "re-filed"} '
+          f'({"all messages" if since == 0 else f"since revision {since}"})')
+
+
+def refile(threads):
+    """Re-file each thread's messages so notmuch works out the threads afresh.
+
+    notmuch keeps a message's thread when it's re-indexed, and a message removed
+    while others remain in its thread leaves a placeholder ("ghost") holding the old
+    thread, so the whole thread is removed and added back. Each thread is one
+    transaction: tags are snapshotted, restored, and checked, and on any error or
+    mismatch the transaction is aborted, so the database never keeps a half-done
+    thread (which the next sync would copy to Gmail).
+    """
+    done = 0
+    for tid in sorted(threads):
+        db = notmuch2.Database(mode=notmuch2.Database.MODE.READ_WRITE)
+        snap = {m.messageid: (set(m.tags), [str(p) for p in m.filenames()])
+                for m in db.messages(f'thread:{tid}')}
+        txn = db.atomic()
+        txn.__enter__()
+        try:
+            for tags, files in snap.values():
+                for p in files:
+                    db.remove(p)
+            for tags, files in snap.values():
+                for p in files:
+                    db.add(p, sync_flags=False)
+            for mid, (tags, files) in snap.items():
+                m = db.find(mid)
+                for t in list(m.tags):
+                    m.tags.discard(t)
+                for t in tags:
+                    m.tags.add(t)
+            bad = [mid for mid, (tags, _) in snap.items() if set(db.find(mid).tags) != tags]
+            if bad:
+                raise RuntimeError(f'tags differ on {len(bad)} message(s)')
+            new = {db.find(mid).threadid for mid in snap}
+        except BaseException as e:
+            txn.abort()   # closes the database without saving anything
+            print(f'thread {tid}: NOT re-filed, nothing changed ({e!r})')
+            if not isinstance(e, Exception):
+                raise
+            continue
+        txn.__exit__(None, None, None)
+        db.close()
+        done += 1
+        print(f're-filed {len(snap)} message(s): 1 conversation → {len(new)}')
+    return done
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,101 @@
+#!/bin/bash
+# Route all IPv4 TCP traffic through an HTTP proxy using tun2socks.
+#   sudo proxy-tunnel up 192.168.49.1:PORT
+#   sudo proxy-tunnel down
+#   proxy-tunnel status
+set -euo pipefail
+
+TUN=tun0
+TUN_ADDR=198.18.0.1/15
+VERSION=v2.5.2
+USER_HOME=$(getent passwd "${SUDO_USER:-${USER:-root}}" | cut -d: -f6)
+LIBDIR="$USER_HOME/.local/lib/proxy-tunnel"
+BIN="$LIBDIR/tun2socks"
+# The auto-start copy (proxy-tunnel.service) can't run files from a home dir (SELinux),
+# so it uses a system copy of tun2socks when there is one.
+[ -x /usr/local/lib/proxy-tunnel/tun2socks ] && BIN=/usr/local/lib/proxy-tunnel/tun2socks
+PIDFILE=/run/proxy-tunnel.pid
+STATEFILE=/run/proxy-tunnel.iface
+
+need_root() { [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }; }
+
+fetch_bin() {
+    local proxy=$1
+    [ -x "$BIN" ] && return
+    echo "Downloading tun2socks $VERSION via proxy..."
+    mkdir -p "$LIBDIR"
+    local tmp; tmp=$(mktemp -d)
+    curl -fL -x "http://$proxy" -o "$tmp/t.zip" \
+        "https://github.com/xjasonlyu/tun2socks/releases/download/$VERSION/tun2socks-linux-amd64.zip"
+    unzip -q -o "$tmp/t.zip" -d "$tmp"
+    install -m 755 "$tmp/tun2socks-linux-amd64" "$BIN"
+    rm -rf "$tmp"
+    [ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER:" "$LIBDIR"
+}
+
+up() {
+    need_root
+    local proxy=${1:?usage: proxy-tunnel up HOST:PORT}
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "already up"; exit 0
+    fi
+    fetch_bin "$proxy"
+
+    local iface
+    iface=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    [ -n "$iface" ] || { echo "no default route found" >&2; exit 1; }
+    echo "$iface" > "$STATEFILE"
+
+    ip tuntap add mode tun dev "$TUN"
+    ip addr add "$TUN_ADDR" dev "$TUN"
+    ip link set dev "$TUN" up
+
+    "$BIN" -device "$TUN" -proxy "http://$proxy" -interface "$iface" -loglevel warning \
+        >/var/log/proxy-tunnel.log 2>&1 &
+    echo $! > "$PIDFILE"
+    sleep 1
+    kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { echo "tun2socks failed; see /var/log/proxy-tunnel.log" >&2; down; exit 1; }
+
+    # Two /1 routes beat the default route; the LAN /24 stays more specific,
+    # so traffic to the proxy itself still goes out over Wi-Fi.
+    ip route add 0.0.0.0/1 dev "$TUN"
+    ip route add 128.0.0.0/1 dev "$TUN"
+
+    # DNS: TCP-only DNS-over-TLS through the tunnel (HTTP proxies can't carry UDP).
+    resolvectl dns "$TUN" 1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com
+    resolvectl dnsovertls "$TUN" yes
+    resolvectl domain "$TUN" '~.'
+    resolvectl default-route "$TUN" yes
+    resolvectl default-route "$iface" no
+    resolvectl flush-caches
+
+    echo "up: all TCP via $proxy (iface $iface)"
+}
+
+down() {
+    need_root
+    if [ -f "$PIDFILE" ]; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; rm -f "$PIDFILE"; fi
+    ip link del "$TUN" 2>/dev/null || true
+    if [ -f "$STATEFILE" ]; then
+        resolvectl default-route "$(cat "$STATEFILE")" yes || true
+        rm -f "$STATEFILE"
+    fi
+    resolvectl flush-caches || true
+    echo "down"
+}
+
+status() {
+    # ps, not kill -0: kill -0 on root's process fails with EPERM for normal users
+    if [ -f "$PIDFILE" ] && ps -p "$(cat "$PIDFILE")" >/dev/null 2>&1; then
+        echo "up (pid $(cat "$PIDFILE"))"; ip route | grep "$TUN" || true
+    else
+        echo "down"
+    fi
+}
+
+case "${1:-}" in
+    up) shift; up "$@" ;;
+    down) down ;;
+    status) status ;;
+    *) echo "usage: sudo $0 up HOST:PORT | sudo $0 down | $0 status" >&2; exit 1 ;;
+esac

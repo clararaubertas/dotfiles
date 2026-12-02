@@ -1,0 +1,9 @@
+[Unit]
+Description=Two-way Gmail sync for notmuch (lieer)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/mail-sync
+# The first sync after a big download checks every new message with Gmail (~10-30 min).
+TimeoutStartSec=1h

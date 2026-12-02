@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Rename AIO Launcher recordings (epoch-millisecond names like 1767053579018.m4a)
+# to local-time names like "2025-12-29 18.12.59.m4a".
+# Usage: rename-recordings [-n] [dir]   (-n = dry run)
+set -euo pipefail
+
+dry=0
+if [[ ${1:-} == -n ]]; then dry=1; shift; fi
+dir=${1:-$HOME/Dropbox/Recordings}
+
+shopt -s nullglob
+for f in "$dir"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].*; do
+    base=$(basename -- "$f")
+    ms=${base%%.*}
+    ext=${base#*.}
+    [[ $ms =~ ^[0-9]{13}$ ]] || continue
+
+    stamp=$(date -d "@$((ms / 1000))" '+%Y-%m-%d %H.%M.%S')
+    new="$dir/$stamp.$ext"
+    n=2
+    while [[ -e $new ]]; do new="$dir/$stamp ($n).$ext"; n=$((n + 1)); done
+
+    if ((dry)); then
+        echo "$base -> $(basename -- "$new")"
+    else
+        mv -n -- "$f" "$new"
+        echo "renamed $base -> $(basename -- "$new")"
+    fi
+done

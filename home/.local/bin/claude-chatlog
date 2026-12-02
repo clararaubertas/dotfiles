@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Convert a Claude Code session transcript (JSONL) into a Markdown chat log.
+
+Usage:
+  claude-chatlog TRANSCRIPT.jsonl          # write log for one session
+  echo '{"transcript_path": ...}' | claude-chatlog   # Stop-hook mode (stdin JSON)
+
+Logs go to $CLAUDE_CHATLOG_DIR (default ~/claude/chat-logs), one file per
+session, named YYYY-MM-DD_HHMM_<session8>.md, rewritten in full each time.
+User prompts and assistant replies are verbatim; tool calls appear as one-line
+notes; thinking, tool output and system reminders are omitted.
+"""
+import json, os, re, sys
+from datetime import datetime
+from pathlib import Path
+
+OUT_DIR = Path(os.environ.get("CLAUDE_CHATLOG_DIR", "~/claude/chat-logs")).expanduser()
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
+
+
+def local_ts(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
+    except Exception:
+        return None
+
+
+def clean_user(text):
+    text = REMINDER.sub("", text).strip()
+    if text.startswith("<local-command-caveat>") or text.startswith("<local-command-stdout>"):
+        return None
+    m = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
+    if m:
+        args = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
+        a = args.group(1).strip() if args else ""
+        return f"`{m.group(1).strip()}{' ' + a if a else ''}`"
+    return text or None
+
+
+def tool_note(block):
+    name = block.get("name", "?")
+    inp = block.get("input") or {}
+    detail = (inp.get("description") or inp.get("file_path") or inp.get("skill")
+              or inp.get("query") or inp.get("url") or inp.get("pattern") or "")
+    if name == "Bash" and inp.get("command"):
+        cmd = inp["command"].strip()
+        detail = f"{detail} — `{cmd if len(cmd) < 200 else cmd[:200] + '…'}`".lstrip(" —")
+    return f"> 🔧 *{name}*{': ' + str(detail) if detail else ''}"
+
+
+def convert(path):
+    path = Path(path)
+    entries = []
+    title, session, first_ts = None, path.stem, None
+    for line in path.open(encoding="utf-8", errors="replace"):
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        t = e.get("type")
+        if t == "ai-title":
+            title = e.get("title") or e.get("aiTitle") or title
+            continue
+        if t not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
+            continue
+        session = e.get("sessionId", session)
+        ts = local_ts(e.get("timestamp", ""))
+        first_ts = first_ts or ts
+        content = (e.get("message") or {}).get("content")
+        if t == "user":
+            if isinstance(content, str):
+                text = clean_user(content)
+            elif isinstance(content, list):
+                parts = [b.get("text", "") for b in content if b.get("type") == "text"]
+                text = clean_user("\n\n".join(parts)) if parts else None
+            else:
+                text = None
+            if text:
+                entries.append(("user", ts, text))
+        else:
+            for b in content or []:
+                if b.get("type") == "text" and b.get("text", "").strip():
+                    entries.append(("assistant", ts, b["text"].strip()))
+                elif b.get("type") == "tool_use":
+                    entries.append(("tool", ts, tool_note(b)))
+
+    if not entries:
+        return None
+    start = first_ts or datetime.now().astimezone()
+    out = [f"# {title or 'Claude Code session'}", "",
+           f"- Session: `{session}`", f"- Started: {start:%Y-%m-%d %H:%M %Z}",
+           f"- Transcript: `{path}`", ""]
+    prev = None
+    for role, ts, text in entries:
+        if role == "tool":
+            if prev != "assistant" and prev != "tool":
+                out += ["## Claude", ""]
+            out += [text, ""]
+            prev = "tool"
+            continue
+        if role == "user":
+            out += ["---", "", f"## Clara{f' — {ts:%H:%M}' if ts else ''}", "", text, ""]
+        else:
+            if prev not in ("assistant", "tool"):
+                out += ["## Claude", ""]
+            out += [text, ""]
+        prev = role
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    dest = OUT_DIR / f"{start:%Y-%m-%d_%H%M}_{session[:8]}.md"
+    tmp = dest.with_suffix(".md.tmp")
+    tmp.write_text("\n".join(out), encoding="utf-8")
+    tmp.replace(dest)
+    return dest
+
+
+def main():
+    if len(sys.argv) > 1:
+        for p in sys.argv[1:]:
+            print(convert(p))
+        return
+    data = json.load(sys.stdin)
+    tp = data.get("transcript_path")
+    if not (tp and os.path.exists(tp)):
+        return
+    convert(tp)
+    # The final assistant message may not be flushed to the transcript yet when
+    # the Stop hook fires, so re-convert from a detached child after a delay.
+    if os.fork() == 0:
+        os.setsid()
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        import time
+        time.sleep(5)
+        try:
+            convert(tp)
+        finally:
+            os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

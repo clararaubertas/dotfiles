@@ -1,0 +1,57 @@
+#!/bin/sh
+# Two-way Gmail sync for notmuch (lieer), run every 2 minutes by mail-sync.timer
+# (~/.config/systemd/user/). For each account folder in ~/mail that lieer has been
+# set up in, `gmi sync` sends local tag changes (archiving, read, labels) to Gmail
+# and brings down new mail and changes made elsewhere.
+#
+# If another gmi is using a folder (a big download, or Emacs sending a message), that
+# account is skipped this time; the next run catches up.
+#
+# Logs: journalctl --user -u mail-sync
+# Run by hand: mail-sync   (or: systemctl --user start mail-sync)
+
+status=0
+for dir in "$HOME"/mail/*/; do
+  [ -f "$dir/.gmailieer.json" ] || continue
+  name=$(basename "$dir")
+  # A newly set-up account has no sync position until its first (limited) download,
+  # and `gmi sync` would then fetch the WHOLE mailbox. Leave those to the first
+  # `gmi pull -f --limit N` run by hand.
+  if ! grep -qE '"last_historyId": *[1-9]' "$dir/.state.gmailieer.json" 2>/dev/null; then
+    echo "$name: not downloaded yet (run a first limited pull), skipped"
+    continue
+  fi
+  # Not -q: lieer 1.6 crashes in pull/sync with it. Progress bars are off anyway
+  # when the output isn't a terminal.
+  if out=$(cd "$dir" && "$HOME/.local/bin/gmi" sync 2>&1); then
+    changes=$(printf '%s\n' "$out" | grep -E 'messages? (added|deleted|changed)|pushing|new message' | tail -1)
+    [ -n "$changes" ] && echo "$name: $changes"
+  elif printf '%s\n' "$out" | grep -q 'failed to lock repository'; then
+    echo "$name: busy (another gmi is running), skipped"
+  else
+    # lieer's progress bars are one long line joined by carriage returns, which the
+    # journal truncates; split them, keep the whole output in a file, log the end.
+    log="$HOME/.cache/mail-sync/$name-error.log"
+    mkdir -p "$(dirname "$log")"
+    printf '%s\n' "$out" | tr '\r' '\n' | grep -v '^[[:space:]]*$' > "$log"
+    echo "$name: sync failed (full output: $log):"
+    tail -5 "$log"
+    status=1
+  fi
+done
+
+# Give conversations whose subject changed mid-thread their own thread, as Gmail does
+# (only messages that changed since the last run). Runs here, after lieer has
+# finished, so it never edits the database while gmi is using it.
+if ! split=$("$HOME/.local/bin/mail-split-threads" 2>&1); then
+  echo "split-threads failed (will retry next run):"
+  printf '%s\n' "$split" | tail -3
+else
+  printf '%s\n' "$split" | grep -E '^re-filed|NOT re-filed' || true
+fi
+
+# Update unread counts in Emacs window titles (mail-look.el), if Emacs is running.
+emacsclient -e '(when (fboundp (quote mail-look--retitle-all)) (mail-look--retitle-all))' \
+  >/dev/null 2>&1
+
+exit $status

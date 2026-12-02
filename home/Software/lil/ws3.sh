@@ -1,0 +1,3 @@
+swaymsg "workspace 3"
+
+

@@ -1,0 +1,47 @@
+#!/bin/sh
+# Show UptimeRobot monitor status: name (green = up, red = down,
+# yellow = paused/unchecked) and URL, shortened to fit the terminal.
+#   uptime-status        all monitors
+#   uptime-status -d     only monitors that are down
+# Read-only API key lives in ~/.config/uptimerobot-key
+set -eu
+
+keyfile=${UPTIMEROBOT_KEYFILE:-$HOME/.config/uptimerobot-key}
+[ -r "$keyfile" ] || { echo "uptime-status: no API key in $keyfile" >&2; exit 1; }
+
+filter=true
+[ "${1:-}" = "-d" ] && filter='.status >= 8'
+
+if [ -t 1 ]; then
+    color=1
+    width=$(tput cols 2>/dev/null || echo 80)
+else
+    color=0
+    width=100000    # piped: no colors, no shortening
+fi
+
+curl -sS --fail -X POST https://api.uptimerobot.com/v2/getMonitors \
+  --data-urlencode "api_key=$(tr -d ' \n' < "$keyfile")" -d format=json |
+jq -r '
+  if .stat != "ok" then error("API error: \(.error // . | tostring)") else . end
+  | .monitors[] | select('"$filter"') | [.status, .friendly_name, .url] | @tsv' |
+awk -F'\t' -v color="$color" -v width="$width" '
+  { st[NR] = $1; name[NR] = $2; url[NR] = $3
+    if (length($2) > nw) nw = length($2) }
+  END {
+    if (nw > 30) nw = 30
+    room = width - nw - 2
+    if (room < 20) room = 20
+    for (i = 1; i <= NR; i++) {
+      n = name[i]
+      if (length(n) > nw) n = substr(n, 1, nw - 1) "…"
+      u = url[i]
+      if (length(u) > room) u = substr(u, 1, room - 1) "…"
+      if (st[i] == 2)      c = "\033[32m"   # up
+      else if (st[i] >= 8) c = "\033[31m"   # seems down / down
+      else                 c = "\033[33m"   # paused / not checked yet
+      pad = sprintf("%*s", nw - length(n), "")   # pad by characters, not bytes
+      if (color) printf "%s%s%s\033[0m  %s\n", c, n, pad, u
+      else       printf "%s%s  %s\n", n, pad, u
+    }
+  }'

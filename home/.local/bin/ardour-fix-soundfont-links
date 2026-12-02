@@ -1,0 +1,70 @@
+#!/usr/bin/python3 -I
+"""Make every soundfont symlink in the Ardour sessions under ~/Dropbox/Music
+an absolute link into ~/Dropbox/Music/soundfonts.
+
+- Working links that resolve into soundfonts/ -> rewritten as absolute paths.
+- Broken links (e.g. a relative link after the session was moved) -> repaired
+  by looking the soundfont up by filename (case-insensitive, ignoring
+  Ardour's ".2" suffix) anywhere in soundfonts/.
+Anything else is left alone. Run automatically by ~/.local/bin/Ardour9.
+Pass -v to list every change, -n for a dry run.
+"""
+import os, re, sys
+
+MUSIC = '/home/clara/Dropbox/Music'
+SF = MUSIC + '/soundfonts'
+verbose = '-v' in sys.argv
+dry = '-n' in sys.argv
+
+sf_real = os.path.realpath(SF)
+if not os.path.isdir(sf_real):
+    sys.exit(0)
+
+index = None
+def lookup(name):
+    global index
+    if index is None:
+        index = {}
+        for d, _, fs in os.walk(sf_real):
+            for f in fs:
+                index.setdefault(f.lower(), os.path.join(d, f))
+    return index.get(re.sub(r'\.2$', '', name).lower())
+
+def absolute(real):
+    return SF + '/' + os.path.relpath(real, sf_real)
+
+changed = unfixed = 0
+for d, dirs, files in os.walk(MUSIC):
+    if os.path.realpath(d).startswith(sf_real):
+        dirs[:] = []
+        continue
+    for f in files + dirs:
+        p = os.path.join(d, f)
+        if not os.path.islink(p):
+            continue
+        target = os.readlink(p)
+        if os.path.exists(p):
+            real = os.path.realpath(p)
+            if not real.startswith(sf_real + '/'):
+                continue
+        else:
+            found = lookup(os.path.basename(target))
+            if not found:
+                unfixed += 1
+                print(f'ardour-fix-soundfont-links: no soundfont found for {p} -> {target}',
+                      file=sys.stderr)
+                continue
+            real = os.path.realpath(found)
+        new = absolute(real)
+        if target == new:
+            continue
+        changed += 1
+        if verbose or dry:
+            print(f'{p}\n    {target}\n -> {new}')
+        if not dry:
+            os.unlink(p)
+            os.symlink(new, p)
+
+if changed or unfixed:
+    print(f'ardour-fix-soundfont-links: {"would fix" if dry else "fixed"} {changed} link(s)'
+          + (f', {unfixed} could not be fixed' if unfixed else ''), file=sys.stderr)

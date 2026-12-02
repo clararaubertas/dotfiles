@@ -1,0 +1,7 @@
+[Unit]
+Description=Forward 127.0.0.1:3306 to the bssw-db container (stops after 30 idle minutes)
+Requires=bssw-db.service
+After=bssw-db.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=30min 127.0.0.1:3307
