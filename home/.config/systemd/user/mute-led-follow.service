@@ -1,0 +1,13 @@
+[Unit]
+Description=ThinkPad mute LED follows the default audio output
+After=pipewire-pulse.service
+Wants=pipewire-pulse.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/mute-led-follow
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

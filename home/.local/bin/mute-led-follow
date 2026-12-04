@@ -1,0 +1,26 @@
+#!/bin/sh
+# Make the ThinkPad speaker-mute LED follow the *default* PipeWire output
+# (e.g. Bluetooth headphones) instead of only the built-in sound card.
+# 2026-12-04. Needs /etc/udev/rules.d/90-thinkpad-mute-led.rules, which sets
+# the LED trigger to "none" and makes brightness writable by group wheel.
+# Run by the user unit mute-led-follow.service.
+
+led=/sys/class/leds/platform::mute/brightness
+[ -w "$led" ] || { echo "mute-led-follow: $led not writable" >&2; exit 1; }
+
+update() {
+  case $(pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null) in
+    *yes*) v=1 ;;
+    *)     v=0 ;;
+  esac
+  [ "$v" = "$last" ] || { echo "$v" > "$led"; last=$v; }
+}
+
+last=
+update
+# "on sink" = a mute/volume change; "on server" = the default output changed.
+pactl subscribe | while read -r line; do
+  case $line in
+    *"on sink "*|*"on server"*) update ;;
+  esac
+done

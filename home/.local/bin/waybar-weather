@@ -1,0 +1,140 @@
+#!/usr/bin/python3 -I
+"""Weather for waybar (custom module, "return-type": "json"), from Open-Meteo
+(free, no API key). The bar shows "⛅ 37°"; the tooltip has the next hours and
+three days. The last good forecast is cached, so the bar still shows something
+offline (class "stale", dimmed, once it's over an hour old).
+
+  waybar-weather          print the module JSON
+  waybar-weather open     open the National Weather Service forecast (on-click)
+"""
+import html
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+# Chicago (city centre).
+LAT, LON, TZ = 41.88, -87.63, "America/Chicago"
+CACHE = os.path.expanduser("~/.cache/waybar-weather.json")
+STALE_AFTER = 3600  # seconds
+NWS_URL = f"https://forecast.weather.gov/MapClick.php?lat={LAT}&lon={LON}"
+
+# WMO weather codes → (day emoji, night emoji, description)
+CODES = {
+    0: ("☀️", "🌙", "Clear"),
+    1: ("🌤️", "🌙", "Mostly clear"),
+    2: ("⛅", "☁️", "Partly cloudy"),
+    3: ("☁️", "☁️", "Cloudy"),
+    45: ("🌫️", "🌫️", "Fog"), 48: ("🌫️", "🌫️", "Freezing fog"),
+    51: ("🌦️", "🌧️", "Light drizzle"), 53: ("🌦️", "🌧️", "Drizzle"),
+    55: ("🌧️", "🌧️", "Heavy drizzle"),
+    56: ("🌧️", "🌧️", "Freezing drizzle"), 57: ("🌧️", "🌧️", "Freezing drizzle"),
+    61: ("🌦️", "🌧️", "Light rain"), 63: ("🌧️", "🌧️", "Rain"), 65: ("🌧️", "🌧️", "Heavy rain"),
+    66: ("🌧️", "🌧️", "Freezing rain"), 67: ("🌧️", "🌧️", "Freezing rain"),
+    71: ("🌨️", "🌨️", "Light snow"), 73: ("🌨️", "🌨️", "Snow"), 75: ("❄️", "❄️", "Heavy snow"),
+    77: ("🌨️", "🌨️", "Snow grains"),
+    80: ("🌦️", "🌧️", "Showers"), 81: ("🌧️", "🌧️", "Showers"), 82: ("🌧️", "🌧️", "Heavy showers"),
+    85: ("🌨️", "🌨️", "Snow showers"), 86: ("❄️", "❄️", "Heavy snow showers"),
+    95: ("⛈️", "⛈️", "Thunderstorm"), 96: ("⛈️", "⛈️", "Thunderstorm, hail"),
+    99: ("⛈️", "⛈️", "Thunderstorm, hail"),
+}
+
+
+def describe(code, day=True):
+    d, n, text = CODES.get(code, ("🌡️", "🌡️", "Unknown"))
+    return (d if day else n), text
+
+
+def fetch():
+    params = {
+        "latitude": LAT, "longitude": LON, "timezone": TZ,
+        "temperature_unit": "fahrenheit", "wind_speed_unit": "mph",
+        "current": "temperature_2m,apparent_temperature,weather_code,is_day,"
+                   "wind_speed_10m,relative_humidity_2m",
+        "hourly": "temperature_2m,weather_code,precipitation_probability,is_day",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
+                 "precipitation_probability_max,sunrise,sunset",
+        "forecast_days": 3, "forecast_hours": 12,
+    }
+    url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params)
+    with urllib.request.urlopen(url, timeout=15) as r:
+        data = json.load(r)
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    tmp = CACHE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, CACHE)
+    return data
+
+
+def load():
+    """Fresh forecast, else the cached one; returns (data, age in seconds)."""
+    try:
+        return fetch(), 0
+    except Exception:
+        try:
+            with open(CACHE) as f:
+                return json.load(f), time.time() - os.path.getmtime(CACHE)
+        except (OSError, ValueError):
+            return None, None
+
+
+def hour_label(iso):
+    return datetime.fromisoformat(iso).strftime("%-I%p").lower()
+
+
+def tooltip(data, age):
+    c, h, d = data["current"], data["hourly"], data["daily"]
+    _, text = describe(c["weather_code"], c["is_day"])
+    lines = [
+        f"<b>{text}, {round(c['temperature_2m'])}°F</b> (feels {round(c['apparent_temperature'])}°)",
+        f"Wind {round(c['wind_speed_10m'])} mph · Humidity {c['relative_humidity_2m']}%",
+        "",
+    ]
+    # Every other hour, starting with the next one.
+    for i in range(1, len(h["time"]), 2):
+        icon, _ = describe(h["weather_code"][i], h["is_day"][i])
+        rain = h["precipitation_probability"][i]
+        rain_text = f"  💧{rain}%" if rain and rain >= 20 else ""
+        lines.append(f"<tt>{hour_label(h['time'][i]):>4}</tt>  {icon} {round(h['temperature_2m'][i])}°{rain_text}")
+    lines.append("")
+    for i, day in enumerate(d["time"]):
+        name = "Today" if i == 0 else datetime.fromisoformat(day).strftime("%a")
+        icon, text = describe(d["weather_code"][i])
+        rain = d["precipitation_probability_max"][i]
+        rain_text = f" · 💧{rain}%" if rain and rain >= 20 else ""
+        lines.append(f"<tt>{name:<5}</tt> {icon} {round(d['temperature_2m_max'][i])}° / "
+                     f"{round(d['temperature_2m_min'][i])}°  {html.escape(text)}{rain_text}")
+    sunrise = datetime.fromisoformat(d["sunrise"][0]).strftime("%-I:%M%p").lower()
+    sunset = datetime.fromisoformat(d["sunset"][0]).strftime("%-I:%M%p").lower()
+    lines += ["", f"🌅 {sunrise}   🌇 {sunset}"]
+    if age and age > STALE_AFTER:
+        lines += ["", f"<i>Offline: forecast from {round(age / 3600)} h ago</i>"]
+    return "\n".join(lines)
+
+
+def main():
+    if sys.argv[1:] == ["open"]:
+        subprocess.Popen(["xdg-open", NWS_URL], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    data, age = load()
+    if data is None:
+        print(json.dumps({"text": "🌡️ ?", "tooltip": "Weather: offline, no forecast yet",
+                          "class": "stale"}, ensure_ascii=False))
+        return
+    c = data["current"]
+    icon, _ = describe(c["weather_code"], c["is_day"])
+    print(json.dumps({
+        "text": f"{icon} {round(c['temperature_2m'])}°",
+        "tooltip": tooltip(data, age),
+        "class": "stale" if age > STALE_AFTER else "fresh",
+    }, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
