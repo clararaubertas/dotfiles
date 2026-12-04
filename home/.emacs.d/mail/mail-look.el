@@ -321,6 +321,39 @@ opening a thread and closing it again left it unread."
 
 (add-hook 'notmuch-show-hook #'mail-look--mark-thread-read)
 (add-hook 'notmuch-show-hook #'mail-look--title-show)
+
+;; Message headers in a thread: the theme (ef-themes) paints them as full-width
+;; bars in nearly the mode-line colour, so a thread looked like stacked buffers.
+;; Instead: bold blue text on a faint Solarized base02 background (text only),
+;; with a thin whitish full-width rule above every message after the first.
+(defface mail-look-rule '((t :underline (:color "#eee8d5") :height 0.4 :extend t))
+  "Thin full-width rule drawn between messages in a thread.")
+
+(defun mail-look--style-headers ()
+  (set-face-attribute 'notmuch-message-summary-face nil
+                      :inherit nil :extend nil :weight 'bold
+                      :foreground "#268bd2" :background "#073642"))
+(with-eval-after-load 'notmuch-show (mail-look--style-headers))
+
+(defconst mail-look--rule-string
+  (concat (propertize " " 'display '(space :align-to right) 'face 'mail-look-rule)
+          (propertize "\n" 'face 'mail-look-rule))
+  "A short line whose bottom edge is a full-width rule.")
+
+(defun mail-look--draw-rules ()
+  "Put a rule above each message's header line, except the first message."
+  (with-demoted-errors "mail-look rules: %S"
+    (remove-overlays (point-min) (point-max) 'mail-look-rule t)
+    (let ((first t))
+      (notmuch-show-mapc
+       (lambda ()
+         (if first
+             (setq first nil)
+           (let ((ov (make-overlay (line-beginning-position) (line-beginning-position))))
+             (overlay-put ov 'mail-look-rule t)
+             (overlay-put ov 'before-string mail-look--rule-string))))))))
+
+(add-hook 'notmuch-show-hook #'mail-look--draw-rules)
 ;; Every tag change (reading marks read, archiving, +/-) goes through notmuch-tag.
 (advice-add 'notmuch-tag :after #'mail-look--retitle-all)
 

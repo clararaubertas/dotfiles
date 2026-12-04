@@ -1,3 +1,4 @@
+
 (message "hi")
 
 ;; This file is shared with the servers (homesick). Things that only make sense on
@@ -72,6 +73,20 @@
 ;; M-x notmuch; on the hello screen (or anywhere in notmuch) `j` jumps to a search
 ;; by its key. The tab searches copy Gmail's inbox tabs: lieer turns the category
 ;; labels into the tags promotions/social/updates/forums; Primary is the rest.
+(defun my/mail-buffer (beg end)
+  "Start a new mail whose body is the region, or the whole buffer if none.
+Point ends up on To:, ready to fill in."
+  (interactive (if (use-region-p)
+                   (list (region-beginning) (region-end))
+                 (list (point-min) (point-max))))
+  (let ((text (buffer-substring-no-properties beg end)))
+    (require 'notmuch)
+    (notmuch-mua-new-mail)
+    (message-goto-body)
+    (save-excursion (insert text))
+    (message-goto-to)))
+(global-set-key (kbd "C-c M") #'my/mail-buffer)  ; C-c m = mail home, C-c M = mail this
+
 (use-package notmuch
   :if my/laptop-p
   :ensure nil  ; from the emacs-notmuch package (rpm-ostree)
@@ -116,11 +131,21 @@
      (:name "All mail" :key "a" :query "path:personal/**"))))
 
 ;; TIDAL via Mopidy (systemd --user mopidy.service, MPD protocol on localhost:6600).
-;; C-x Z is mpdel's prefix: C-x Z b browse, C-x Z l playlist, C-x Z SPC play/pause.
+;; C-x Z is mpdel's prefix: C-x Z : browse, C-x Z l queue, C-x Z v now playing,
+;; C-x Z SPC play/pause, C-x Z f / b seek within the track, C-x Z ? menu.
 (use-package mpdel
   :if my/laptop-p
   :init (setq mpdel-prefix-key (kbd "C-x Z"))
   :config (mpdel-mode))
+
+;; TIDAL extras (~/.emacs.d/mpdel-tidal/mpdel-tidal.el): C-x Z > / < next/prev,
+;; z shuffle, i cover art, r replaces the queue and plays, RET on "Artist: …"
+;; lists albums; "♪ Artist – Title" in the mode line.
+(use-package mpdel-tidal
+  :if my/laptop-p
+  :ensure nil
+  :load-path "mpdel-tidal"   ; relative to ~/.emacs.d
+  :after mpdel)
 
 (use-package which-key
   :init (which-key-mode))
